@@ -231,7 +231,8 @@ class CarController(CarControllerBase):
         a_target = float(CC.actuators.accel) if CC.longActive else 0.0
         stopping = CC.actuators.longControlState == 2 if CC.longActive else False
         stopped = CS.out.standstill or CS.out.vEgo < 0.5
-        stop_req = stopping or (stopped and a_target < 0.5)
+        # Beta stop/go. Hold when stopping or stopped with low request.
+        stop_req = stopping or (stopped and a_target < 0.3)
         go_req = stopped and not stop_req
         v_ego = float(CS.out.vEgo)
         a_ego = float(CS.out.aEgo)
@@ -276,15 +277,17 @@ class CarController(CarControllerBase):
         except Exception:
           base_torque = force * 0.4
         t_max = max(200.0, float(getattr(CS, "torqMax", 400)))
+        BRAKE_CHANGE = 0.06
+        # Beta brake/gas decision.
         if stop_req:
           brake = min(-2.0, a_target) if stopped else a_target
           if stopped and self.frame % 100 < 50:
             brake += 0.01
+          self._last_brake = brake
           torque = None
           torque_req = False
           self._smooth_torque = 0.0
         elif go_req or a_target > 0.05:
-          # Smoothing from beta. Average target when not accelerating hard.
           if a_target > 0 and set_ms > v_ego + SLOW_WINDOW:
             a_smooth = (a_target + a_ego) / 2
           else:
@@ -295,18 +298,40 @@ class CarController(CarControllerBase):
           self._smooth_torque = torque
           torque_req = True
           brake = None
-        elif a_target < -0.15:
-          # Engine brake for small slowdowns near target.
-          if abs(v_ego - set_ms) < COAST_WINDOW and v_ego > 2.2:
-            torque = None
-            torque_req = False
-            brake = None
+          self._last_brake = None
+        elif a_target < 0:
+          # Beta acc_brake ramp.
+          brake_target = max(-3.5, round(a_target, 2))
+          last = getattr(self, "_last_brake", None)
+          if last is None:
+            brake = min(0.0, brake_target / 2)
+          elif last < -0.2 and a_ego < brake_target:
+            brake = last + (BRAKE_CHANGE / 10)
           else:
-            brake = max(-2.5, a_target * 0.85)
-            torque = None
-            torque_req = False
-          self._smooth_torque = getattr(self, "_smooth_torque", 0.0) * 0.9
+            if brake_target < last:
+              diff = min(BRAKE_CHANGE, (last - brake_target) / 2)
+              brake = max(last - diff, brake_target)
+            elif brake_target - last > 0.01:
+              diff = min(BRAKE_CHANGE, (brake_target - last) / 2)
+              brake = min(last + diff, brake_target)
+            else:
+              brake = last
+          self._last_brake = brake
+          torque = None
+          torque_req = False
+          self._smooth_torque = 0.0
         else:
+          # Let up.
+          last = getattr(self, "_last_brake", None)
+          if last is not None:
+            brake = last + BRAKE_CHANGE
+            if brake >= 0:
+              brake = None
+              self._last_brake = None
+            else:
+              self._last_brake = brake
+          else:
+            brake = None
           prev = getattr(self, "_smooth_torque", 0.0)
           if prev > 2.0:
             torque = prev - TORQ_RELEASE_CHANGE
@@ -314,7 +339,6 @@ class CarController(CarControllerBase):
           else:
             torque = None
             torque_req = False
-          brake = None
           self._smooth_torque = torque if torque else 0.0
         if self.frame % 2 == 0:
           can_sends.append(chryslercan.das_3_command(
