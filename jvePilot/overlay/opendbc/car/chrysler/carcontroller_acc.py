@@ -57,8 +57,8 @@ JVE_ACC_ON_FRAMES = 500
 JVE_BIT_DELAY = 70
 JVE_ACC_MIN_SPEED = 5.0
 JVE_ACC_MAX_DROP = 8.9     # m/s, 20 mph under current speed
-JVE_ACC_TAP_GAP = 0.6      # s, normal 1 mph tap interval (~1.67 mph/s)
-JVE_ACC_FAST_DECEL_GAP = 0.3  # s, faster 1 mph tap interval when braking > 3 mph over target (~3.3 mph/s)
+JVE_ACC_TAP_GAP = 0.25
+JVE_ACC_FAST_DECEL_GAP = 0.15
 JVE_ACC_FAST_DECEL_ERR = 3.0 * CV.MPH_TO_MS
 JVE_SPEED_TOL = 0.22       # m/s, half of 1 mph (0.447 m/s) so ACC reaches exact set speed without hunting
 JVE_MODEL_HORIZON_N = 17   # first 17 points of ModelConstants.T_IDXS (0..2.5 s)
@@ -290,6 +290,7 @@ class CarController(CarControllerBase):
           burst = getattr(self, "_acc_burst", 0)
           if burst > 0:
             self._acc_burst = burst - 1
+            self._acc_tap_frame = self.frame
             can_sends.append(chryslercan.create_cruise_buttons(
               self.packer, CS.button_counter + 1, das_bus,
               decel=self._acc_burst_down, accel=not self._acc_burst_down))
@@ -327,8 +328,8 @@ class CarController(CarControllerBase):
             fast_decel = down is True and target is not None and (car_set - target) > JVE_ACC_FAST_DECEL_ERR
             tap_gap = JVE_ACC_FAST_DECEL_GAP if fast_decel else JVE_ACC_TAP_GAP
             if down is not None and elapsed >= tap_gap:
-              # Six 50 Hz frames (~120 ms) is a 1 mph tap. A longer hold is the stock 5 mph step.
-              self._acc_burst = 5
+              # Four counter ticks is a 1 mph tap. A longer hold is the stock 5 mph step.
+              self._acc_burst = 3
               self._acc_burst_down = down
               self._acc_tap_frame = self.frame
               can_sends.append(chryslercan.create_cruise_buttons(
